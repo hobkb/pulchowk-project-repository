@@ -1,6 +1,44 @@
-# Local development services: PostgreSQL with pgvector, and Redis for Celery.
-# The Django app, the Celery worker and the Vite dev server run on the host
-# (see README.md). Credentials match backend/.env.example.
+# The whole development stack in one command:
+#
+#   docker compose up --build
+#
+# Starts PostgreSQL (with pgvector), Redis, the Django API, the Celery worker
+# and the Vite dev server. Python and Node dependencies are installed into the
+# images, missing .env files are created from the .env.example templates, and
+# database migrations run on every start. Open http://localhost:5173.
+#
+# The only manual step is the Google client ID: set GOOGLE_CLIENT_ID in
+# backend/.env and VITE_GOOGLE_CLIENT_ID in frontend/.env, then restart with
+# `docker compose up`. See README.md.
+#
+# Source folders are bind-mounted, so code edits reload live. Rebuild after
+# changing requirements.txt or package.json: `docker compose up --build`.
+
+x-backend: &backend
+  # Built once and shared by the API and the worker.
+  image: pulchowk-backend:dev
+  volumes:
+    - ./backend:/app
+    - hf-cache:/root/.cache/huggingface
+  # Values the containers need regardless of backend/.env. settings.py loads
+  # backend/.env without overriding these, so the file still supplies
+  # SECRET_KEY, GOOGLE_CLIENT_ID and the rest.
+  environment:
+    DB_NAME: pulchowk
+    DB_USER: postgres
+    DB_PASSWORD: postgres
+    DB_HOST: db
+    DB_PORT: "5432"
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/0
+    # "backend" is the Host header the Vite proxy sends.
+    ALLOWED_HOSTS: localhost,127.0.0.1,backend
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -28,5 +66,61 @@ services:
       timeout: 3s
       retries: 30
 
+  backend:
+    <<: *backend
+    build: ./backend
+    command: >
+      sh -c "[ -f .env ] || cp .env.example .env &&
+             python manage.py migrate --noinput &&
+             python manage.py runserver 0.0.0.0:8000"
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/admin/login/')"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  worker:
+    <<: *backend
+    # Reuses the image built for `backend`; never pulled from a registry.
+    pull_policy: never
+    # Waits for the backend so migrations have been applied first.
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      DB_NAME: pulchowk
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      DB_HOST: db
+      DB_PORT: "5432"
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      ALLOWED_HOSTS: localhost,127.0.0.1,backend
+      # Load the embedding model at start-up (downloaded once into hf-cache).
+      EMBEDDING_PREWARM: "1"
+    command: celery -A config worker -l info
+
+  frontend:
+    build: ./frontend
+    command: >
+      sh -c "[ -f .env ] || cp .env.example .env &&
+             npm run dev -- --host 0.0.0.0"
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    environment:
+      # The Vite proxy forwards /api and /media to the backend container.
+      VITE_BACKEND_URL: http://backend:8000
+      # File-change detection across a Windows or macOS bind mount.
+      CHOKIDAR_USEPOLLING: "true"
+    depends_on:
+      - backend
+
 volumes:
   pgdata:
+  hf-cache:

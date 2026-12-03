@@ -1,0 +1,11 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.env
+media/
+local_ingestion_test/
+eval_reports/
+bundle-*/
+*.pdf
+*.zip
