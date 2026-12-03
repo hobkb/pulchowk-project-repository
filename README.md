@@ -50,18 +50,42 @@ notebooks/         Pipeline debugging notebook
 
 ### Prerequisites
 
-- Python 3.12
-- Node.js 20 or newer
-- Docker with Compose, for PostgreSQL (with `pgvector`) and Redis. To use your own instead, see [Without Docker](#without-docker).
+- Docker with Compose. This is all the Docker quickstart needs: Python, Node.js, PostgreSQL and Redis run inside containers.
 - A Google OAuth client ID, see [Google sign-in](#google-sign-in)
+- Only for running the apps on the host instead: Python 3.12 and Node.js 20 or newer. To use your own PostgreSQL and Redis as well, see [Without Docker](#without-docker).
 
-### Quickstart
+### Quickstart (everything in Docker)
 
-From the repository root, in four terminals:
+From the repository root:
 
 ```bash
-# 1. Database and Redis
-docker compose up -d
+docker compose up --build
+```
+
+This builds and starts PostgreSQL (with `pgvector`), Redis, the Django API, the Celery worker and the Vite dev server.
+Python and Node dependencies are installed into the images, `backend/.env` and `frontend/.env` are created from their `.env.example` templates if missing, and database migrations run on every start.
+Open http://localhost:5173.
+
+The first build downloads PyTorch (CPU) and the Python and Node packages, so it takes several minutes; later starts reuse the images.
+The worker downloads the embedding model once into the `hf-cache` volume.
+
+Then:
+
+1. Put your Google client ID in `backend/.env` (`GOOGLE_CLIENT_ID`) and `frontend/.env` (`VITE_GOOGLE_CLIENT_ID`), and restart with `docker compose up`.
+2. Sign in once, then promote your account (see [First administrator](#first-administrator)), running the command as `docker compose exec backend python manage.py shell -c "..."`.
+
+Source folders are bind-mounted, so code edits reload live.
+After changing `requirements.txt` or `package.json`, rebuild with `docker compose up --build`.
+Run other management commands the same way, for example `docker compose exec backend python manage.py import_bundle --bundle <dir>` (the bundle must sit inside `backend/`, which is the only folder the container sees).
+`docker compose down` stops everything and keeps the data.
+
+### Quickstart (services on the host)
+
+To run the apps directly on your machine instead, from the repository root, in four terminals:
+
+```bash
+# 1. Database and Redis only
+docker compose up -d db redis
 ```
 
 ```bash
@@ -155,7 +179,7 @@ Backend variables live in `backend/.env`; [`backend/.env.example`](backend/.env.
 ## Tests and checks
 
 ```bash
-# Backend (with `docker compose up -d` running; Django creates and deletes its own test database)
+# Backend (with `docker compose up -d db redis` running; Django creates and deletes its own test database)
 cd backend && python manage.py test
 
 # Frontend
